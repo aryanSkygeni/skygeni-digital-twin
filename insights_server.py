@@ -1,81 +1,115 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
-from src.agent.graph import graph
-from models.health_response import HealthResponse
-from models.insight_request import InsightRequest
-from config import VERSION
-from services.insights_service import InsightsService
 from datetime import datetime
 import uvicorn
 
+# Agents and RootState classes
+from src.agent.graph import graph as original_graph, RootState as RootStateOriginal
+from src.deterministic_insights_agent.graph import graph as deterministic_graph, RootState as RootStateDeterministic
 
-compiled_agent = None
-insights_service = None
+# Services
+from services.insights_service import InsightsService
+
+# Models
+from models.health_response import HealthResponse
+from models.insight_request import InsightRequest
+
+from config import VERSION
+
+# --------------------
+# JSON Transformer
+# --------------------
+def transform_json(raw_json: dict) -> dict:
+    final_data = raw_json.get("message", {}).get("final", [])
+    labels = raw_json.get("message", {}).get("labels", [])
+    reps = [row for row in final_data if row.get("Name", "").lower() != "total"]
+    total = next((row for row in final_data if row.get("Name", "").lower() == "total"), {})
+
+    return {
+        "success": raw_json.get("success", False),
+        "data": {
+            "reps": reps,
+            "aggregates": {"total": total},
+            "labels": labels
+        }
+    }
+
+# --------------------
+# Global services
+# --------------------
+original_service = None
+deterministic_service = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup code
-    global compiled_agent
-    global insights_service
+    global original_service, deterministic_service
     try:
-        compiled_agent = graph
-        insights_service = InsightsService(graph)
-        print("LangGraph receipt parser initialized successfully")
-        print(f"Graph nodes: {list(compiled_agent.nodes.keys())}")
+        original_service = InsightsService(original_graph, RootStateOriginal)
+        deterministic_service = InsightsService(deterministic_graph, RootStateDeterministic)
+
+        print("LangGraph agents initialized successfully")
+        print(f"Original agent nodes: {list(original_graph.nodes.keys())}")
+        print(f"Deterministic agent nodes: {list(deterministic_graph.nodes.keys())}")
+
     except Exception as e:
-        print(f"Failed to initialize LangGraph agent: {e}")
+        print(f"Failed to initialize agents: {e}")
         raise
-    
-    yield  # This separates startup from shutdown
-    
-    # Shutdown code (optional cleanup)
-    print("Shutting down LangGraph receipt parser...")
 
+    yield
+    print("Shutting down LangGraph agents...")
 
+# --------------------
+# FastAPI app
+# --------------------
 app = FastAPI(
     title="SkyGeni Agent",
-    description="A FastAPI application for parsing receipts using LangGraph.",
     version=VERSION,
     lifespan=lifespan,
-    root_path="/api/llm"  # Set root path if needed
+    root_path="/api/llm"
 )
 
-
+# --------------------
+# Health check
+# --------------------
 @app.get("/health")
 def health_check():
-    """Health check endpoint"""
-    graph_info = None
-    if compiled_agent is not None:
-        try:
-            graph_info = {
-                "nodes": list(compiled_agent.nodes.keys()),
-                "has_subgraphs": True,
-                "parallel_processing": True
-            }
-        except:
-            graph_info = {"status": "loaded"}
-    
+    graph_info = {
+        "original_agent_nodes": list(original_graph.nodes.keys()) if original_graph else None,
+        "deterministic_agent_nodes": list(deterministic_graph.nodes.keys()) if deterministic_graph else None
+    }
     return HealthResponse(
-        status="healthy" if compiled_agent is not None else "unhealthy",
+        status="healthy",
         timestamp=datetime.now().isoformat(),
-        version="1.0.0",
+        version=VERSION,
         graph_info=graph_info
     )
 
-@app.post("/generate-insights")
-async def generate_insights(insight_request:InsightRequest):
-    response = await insights_service.get_summary_insights(insight_request)
-    return {"status":"success","summary_insights":response}
+# --------------------
+# Original agent endpoint
+# --------------------
+@app.post("/generate_insights")
+async def generate_insights(insight_request: InsightRequest):
+    insight_request.data = transform_json(insight_request.data)
+    result = await original_service.get_summary_insights(insight_request)
+    return {"status": "success", "summary_insights": result}
+
+# --------------------
+# Deterministic agent endpoint
+# --------------------
+@app.post("/generate_deterministic_insights")
+async def generate_deterministic_insights(insight_request: InsightRequest):
+    insight_request.data = transform_json(insight_request.data)
+    result = await deterministic_service.get_summary_insights(insight_request)
+    return {"status": "success", "summary_insights": result}
+
+# --------------------
+# Run server
+# --------------------
 if __name__ == "__main__":
     uvicorn.run(
         "insights_server:app",
         host="0.0.0.0",
         port=5000,
         reload=True,
-        workers=1  # Single worker recommended for stateful graphs
+        workers=1
     )
-
-
-
-
-    

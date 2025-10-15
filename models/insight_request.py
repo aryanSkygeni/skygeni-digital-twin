@@ -1,6 +1,5 @@
-from typing import Optional, Dict, Any
 from pydantic import BaseModel
+from typing import Any, Dict
 
 class InsightRequest(BaseModel):
-    filters: Optional[Any]  # JSON data for filters as a dictionary
-    data: Optional[Any]                # Data for the filters (can be any type)
+    data: Dict[str, Any]
